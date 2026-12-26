@@ -1,3 +1,19 @@
+# Taiwan Dengue & Heat Early Warning — Know the risk before summer
+
+> **Pain point:** Dengue and heat risk data are scattered across agencies. This GIS combines CDC county trends, CWA heat warnings and NCDR alerts — and never calls missing data safe.
+
+[English](#english) | [繁體中文](#zh-tw)
+
+**One-line install:** `git clone https://github.com/thorughbred78ai-svg/taiwan-dengue-heat && cd taiwan-dengue-heat && cargo run --release → http://127.0.0.1:8935`
+
+![screenshot](docs/screenshot.png)
+
+**Ecosystem:** [Taiwan GIS AI](https://github.com/thorughbred78ai-svg/taiwan-gis-ai) · [Gov Data MCP](https://github.com/thorughbred78ai-svg/taiwan-gov-data-mcp) · [Showcase](https://thorughbred78ai-svg.github.io/)
+
+---
+
+<a id="zh-tw"></a>
+
 # 台灣登革熱與熱傷害預警 GIS / Taiwan Dengue & Heat Early-Warning GIS
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
