@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>台灣登革熱與熱傷害預警 / Taiwan Dengue &amp; Heat Warning</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><circle cx=%2250%22 cy=%2250%22 r=%2242%22 fill=%22%23fb923c%22/></svg>">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root{--bg:#0f172a;--card:#1e293b;--text:#e2e8f0;--muted:#94a3b8;--accent:#fb923c;--unknown:#64748b}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,"Noto Sans TC",sans-serif;background:var(--bg);color:var(--text)}
+header{padding:20px;max-width:1100px;margin:auto}
+h1{font-size:22px;margin:0 0 6px}.sub{color:var(--muted);font-size:14px;line-height:1.6}
+main{max-width:1100px;margin:auto;padding:0 20px 40px}
+.bar{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0;align-items:center}
+button{background:var(--accent);color:#431407;border:0;border-radius:8px;padding:8px 16px;font-weight:700;cursor:pointer}
+button.ghost{background:var(--card);color:var(--text);border:1px solid #334155}
+select,input{background:var(--card);color:var(--text);border:1px solid #334155;border-radius:8px;padding:8px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin:14px 0}
+.card{background:var(--card);border-radius:12px;padding:16px}
+.card .v{font-size:26px;font-weight:800}.card .k{color:var(--muted);font-size:13px;margin-bottom:6px}
+#map{height:440px;border-radius:12px;margin:14px 0;z-index:0}
+table{width:100%;border-collapse:collapse;background:var(--card);border-radius:12px;overflow:hidden;font-size:14px;margin:14px 0}
+th,td{padding:9px 10px;text-align:left;border-bottom:1px solid #334155}
+.badge{display:inline-block;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:700;color:#0f172a}
+.badge.unknown{background:var(--unknown);color:#fff}
+.note{color:var(--muted);font-size:13px;line-height:1.7;margin-top:16px}
+.warn{background:#451a03;border:1px solid #9a3412;border-radius:12px;padding:14px 16px;line-height:1.7;font-size:14px;margin:14px 0}
+a{color:var(--accent)}h2{font-size:17px;margin:22px 0 4px}
+.guide{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin:14px 0}
+.guide .card h3{margin:0 0 8px;font-size:15px}
+.guide .card p{margin:0;color:var(--muted);font-size:14px;line-height:1.7}
+.legend td:first-child{width:140px}
+</style>
+</head>
+<body>
+<header>
+<h1 id="t-title">台灣登革熱與熱傷害預警</h1>
+<div class="sub" id="t-sub">疾管署登革熱確定病例縣市地圖與趨勢、氣象署高溫警示、NCDR 警報與防治建議</div>
+<div class="bar">
+<button id="btn-refresh">立即更新</button>
+<button class="ghost" id="btn-lang">English</button>
+<a href="/api/export.csv"><button class="ghost" id="btn-csv">匯出縣市 CSV</button></a>
+<a href="/api/export.csv?type=trend"><button class="ghost" id="btn-csv-t">匯出趨勢 CSV</button></a>
+<a href="/api/export.csv?type=townships"><button class="ghost" id="btn-csv-w">匯出鄉鎮 CSV</button></a>
+<select id="basemap"><option value="osm">OpenStreetMap</option><option value="nlsc">NLSC</option></select>
+</div>
+<div class="sub" id="meta"></div>
+<div class="warn" id="medical-warn"></div>
+</header>
+<main>
+<section class="cards">
+<div class="card"><div class="k" id="k-total">近12月確定病例（本土／境外）</div><div class="v" id="c-total">-</div></div>
+<div class="card"><div class="k" id="k-local30">近30日本土病例</div><div class="v" id="c-local30">-</div><div class="sub" id="c-latest"></div></div>
+<div class="card"><div class="k" id="k-heat">高溫警示（CWA，選配金鑰）</div><div class="v" id="c-heat">-</div><div class="sub" id="heat-note"></div></div>
+<div class="card"><div class="k" id="k-ncdr">NCDR 高溫類警報</div><div class="v" id="c-ncdr">-</div><div class="sub" id="ncdr-note"></div></div>
+</section>
+
+<h2 id="h-map">縣市地圖（標記為縣市約略中心，非病例位置）</h2>
+<div id="map"></div>
+<div class="sub" id="attention-note"></div>
+
+<h2 id="h-counties">縣市彙總（依近30日本土病例排序）</h2>
+<table><thead><tr>
+<th id="th-county">縣市</th><th id="th-total">近12月總計</th><th id="th-local">本土</th>
+<th id="th-imported">境外移入</th><th id="th-local30">近30日本土</th><th id="th-local90">近90日本土</th>
+<th id="th-attention">關注等級（本機啟發式）</th><th id="th-latest">最新發病日</th>
+</tr></thead><tbody id="county-rows"></tbody></table>
+
+<h2 id="h-trend">趨勢（依發病日，近12個月）</h2>
+<div class="card">
+<div class="bar"><select id="trend-county"></select><span class="sub" id="trend-note"></span></div>
+<svg id="trend" width="100%" height="160" viewBox="0 0 720 160"></svg>
+<div class="sub" id="trend-legend"></div>
+</div>
+
+<h2 id="h-townships">鄉鎮聚合（本土病例前20）</h2>
+<table><thead><tr>
+<th id="th-tcounty">縣市</th><th id="th-town">鄉鎮市區</th><th id="th-ttotal">總計</th>
+<th id="th-tlocal">本土</th><th id="th-timported">境外移入</th>
+</tr></thead><tbody id="township-rows"></tbody></table>
+<div class="sub" id="township-note"></div>
+
+<h2 id="h-serotype">血清型與境外移入來源</h2>
+<div class="cards">
+<div class="card"><div class="k" id="k-serotype">血清型分布</div><div id="c-serotype" class="sub">-</div></div>
+<div class="card"><div class="k" id="k-countries">境外移入感染國家</div><div id="c-countries" class="sub">-</div></div>
+</div>
+
+<h2 id="h-heat-levels">高溫燈號分級（氣象署）</h2>
+<table class="legend"><thead><tr>
+<th id="th-level">燈號</th><th id="th-criteria">標準</th><th id="th-advice">注意事項</th>
+</tr></thead><tbody id="heat-level-rows"></tbody></table>
+<div id="ncdr-list"></div>
+
+<h2 id="h-guide-dengue">登革熱防治建議</h2>
+<div class="guide" id="guide-dengue"></div>
+<h2 id="h-guide-heat">熱傷害預防建議</h2>
+<div class="guide" id="guide-heat"></div>
+<div class="sub" id="guide-source"></div>
+
+<h2 id="h-subs">訂閱規則（demo，本機比對）</h2>
+<div class="card">
+<div class="bar">
+<select id="sub-county"></select>
+<input id="sub-threshold" type="number" min="1" max="10000" value="3" style="width:90px">
+<button id="btn-sub-add">新增規則</button>
+</div>
+<div class="sub" id="sub-note"></div>
+<table><thead><tr><th id="th-sub-county">縣市</th><th id="th-sub-th">門檻（近30日本土）</th><th id="th-sub-state">目前狀態</th><th></th></tr></thead>
+<tbody id="sub-rows"></tbody></table>
+</div>
+
+<p class="note" id="disclaimer"></p>
+</main>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const COUNTRY_EN={"越南":"Vietnam","菲律賓":"Philippines","印尼":"Indonesia","馬來西亞":"Malaysia","柬埔寨":"Cambodia","馬爾地夫":"Maldives","泰國":"Thailand","印度":"India","斯里蘭卡":"Sri Lanka","緬甸":"Myanmar","新加坡":"Singapore","秘魯":"Peru","貝里斯":"Belize","中國":"China","日本":"Japan","韓國":"South Korea","寮國":"Laos","尼泊爾":"Nepal","孟加拉":"Bangladesh","巴基斯坦":"Pakistan","美國":"USA","澳洲":"Australia","巴西":"Brazil","墨西哥":"Mexico"};
+const SEROTYPE_EN={"第一型":"Type 1","第二型":"Type 2","第三型":"Type 3","第四型":"Type 4"};
+const I18N={
+zh:{title:"台灣登革熱與熱傷害預警",sub:"疾管署登革熱確定病例縣市地圖與趨勢、氣象署高溫警示、NCDR 警報與防治建議",
+refresh:"立即更新",csv:"匯出縣市 CSV",csvT:"匯出趨勢 CSV",csvW:"匯出鄉鎮 CSV",
+total:"近12月確定病例（本土／境外）",local30:"近30日本土病例",heat:"高溫警示（CWA，選配金鑰）",ncdr:"NCDR 高溫類警報",
+map:"縣市地圖（標記為縣市約略中心，非病例位置）",counties:"縣市彙總（依近30日本土病例排序）",
+county:"縣市",ctotal:"近12月總計",local:"本土",imported:"境外移入",clocal30:"近30日本土",clocal90:"近90日本土",
+attention:"關注等級（本機啟發式）",latest:"最新發病日",
+trend:"趨勢（依發病日，近12個月）",allTaiwan:"全國",
+townships:"鄉鎮聚合（本土病例前20）",town:"鄉鎮市區",ttotal:"總計",
+serotypeTitle:"血清型與境外移入來源",serotype:"血清型分布",countries:"境外移入感染國家",unspecified:"未註明",
+heatLevels:"高溫燈號分級（氣象署）",level:"燈號",criteria:"標準",advice:"注意事項",
+guideDengue:"登革熱防治建議",guideHeat:"熱傷害預防建議",
+subs:"訂閱規則（demo，本機比對）",addRule:"新增規則",threshold:"門檻（近30日本土）",state:"目前狀態",del:"刪除",
+upstreamErr:"疾管署資料抓取失敗：無法判讀（不代表無疫情或安全）。",
+fetched:"抓取時間",latestOnset:"最新發病日",noData:"目前無資料",unknown:"無法判讀",
+noneHeat:"無解析到特報",heatAlerts:"項特報",ncdrNone:"目前無高溫類項目",
+townshipNote:"鄉鎮為聚合統計；村里、最小統計區、座標、性別與年齡欄位已於解析時丟棄，不呈現個案層級資料。",
+townshipEnNote:"",trendLegend:"紅：本土　藍：境外移入",
+medical:"非官方工具、非醫療建議。疑似登革熱症狀請儘速就醫並告知旅遊活動史，防疫專線 1922；熱傷害警訊請撥 119。抓取失敗或無金鑰為無法判讀，不代表無疫情、無高溫風險或安全。",
+attentionNames:{none_recorded:"無紀錄",watch:"留意",elevated:"升高",high:"高",unknown:"無法判讀"},
+ruleStates:{triggered:"已達門檻",not_triggered:"未達門檻",unknown:"無法判讀"}},
+en:{title:"Taiwan Dengue & Heat Early Warning",sub:"CDC dengue confirmed cases by county with trends, CWA heat warnings, NCDR alerts and prevention guidance",
+refresh:"Refresh now",csv:"Export counties CSV",csvT:"Export trend CSV",csvW:"Export townships CSV",
+total:"Confirmed cases, last 12 months (local / imported)",local30:"Local cases, last 30 days",heat:"Heat warnings (CWA, optional key)",ncdr:"NCDR heat alerts",
+map:"County map (markers are approximate county centres, not case locations)",counties:"County summary (sorted by local cases, last 30 days)",
+county:"County",ctotal:"Total (12 mo)",local:"Local",imported:"Imported",clocal30:"Local 30d",clocal90:"Local 90d",
+attention:"Attention (local heuristic)",latest:"Latest onset",
+trend:"Trend by onset date (last 12 months)",allTaiwan:"All Taiwan",
+townships:"Township aggregation (top 20 by local cases)",town:"Township",ttotal:"Total",
+serotypeTitle:"Serotypes and imported-case sources",serotype:"Serotype distribution",countries:"Imported-case source countries",unspecified:"Unspecified",
+heatLevels:"Heat warning levels (CWA)",level:"Level",criteria:"Criteria",advice:"Advice",
+guideDengue:"Dengue prevention guidance",guideHeat:"Heat injury prevention guidance",
+subs:"Subscription rules (demo, local check)",addRule:"Add rule",threshold:"Threshold (local 30d)",state:"Current state",del:"Delete",
+upstreamErr:"CDC data fetch failed: cannot judge (does not mean no outbreak or safe).",
+fetched:"Fetched at",latestOnset:"Latest onset",noData:"No data right now",unknown:"Unknown",
+noneHeat:"No warning parsed",heatAlerts:"warning(s)",ncdrNone:"No heat entries now",
+townshipNote:"Townships are aggregated counts; village, statistical-area, coordinate, gender and age columns are dropped at parse time. No case-level data is shown.",
+townshipEnNote:"Township names are proper nouns shown in zh-TW mode; counts remain available here and in the CSV export.",
+trendLegend:"Red: local   Blue: imported",
+medical:"Unofficial tool, not medical advice. With suspected dengue symptoms seek care promptly and mention travel/activity history; epidemic hotline 1922. For heat-injury warning signs call 119. A failed fetch or missing key means unknown, never no outbreak, no heat risk, or safe.",
+attentionNames:{none_recorded:"None recorded",watch:"Watch",elevated:"Elevated",high:"High",unknown:"Unknown"},
+ruleStates:{triggered:"Threshold reached",not_triggered:"Below threshold",unknown:"Unknown"}}
+};
+let lang=localStorage.getItem("dengue-heat-lang")||"zh";
+let lastData=null,lastTrend=null,lastGuidance=null,lastHeat=null,lastNcdr=null;
+function t(){return I18N[lang]}
+function esc(s){return String(s??"").replace(/[&<>\"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
+function countyName(c){return lang==="en"?(c.county_en||c.county):c.county}
+function badge(level,color){return `<span class="badge ${level==="unknown"?"unknown":""}" style="${level==="unknown"?"":"background:"+color}">${esc(t().attentionNames[level]||level)}</span>`}
+const map=L.map("map").setView([23.7,120.95],7);
+const osm=L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",{attribution:"© OpenStreetMap contributors"});
+const nlsc=L.tileLayer("https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/{z}/{y}/{x}",{attribution:"NLSC"});
+osm.addTo(map);
+let markers=L.layerGroup().addTo(map);
+document.getElementById("basemap").onchange=e=>{
+ if(e.target.value==="nlsc"){map.removeLayer(osm);nlsc.addTo(map);}
+ else{map.removeLayer(nlsc);osm.addTo(map);}
+};
+function applyLang(){
+ document.documentElement.lang=lang==="zh"?"zh-TW":"en";
+ document.title=t().title;
+ const d=t(),set=(id,v)=>document.getElementById(id).textContent=v;
+ set("t-title",d.title);set("t-sub",d.sub);set("btn-refresh",d.refresh);
+ set("btn-csv",d.csv);set("btn-csv-t",d.csvT);set("btn-csv-w",d.csvW);
+ document.getElementById("btn-lang").textContent=lang==="zh"?"English":"Chinese (zh-TW)";
+ set("k-total",d.total);set("k-local30",d.local30);set("k-heat",d.heat);set("k-ncdr",d.ncdr);
+ set("h-map",d.map);set("h-counties",d.counties);
+ set("th-county",d.county);set("th-total",d.ctotal);set("th-local",d.local);set("th-imported",d.imported);
+ set("th-local30",d.clocal30);set("th-local90",d.clocal90);set("th-attention",d.attention);set("th-latest",d.latest);
+ set("h-trend",d.trend);set("trend-legend",d.trendLegend);
+ set("h-townships",d.townships);set("th-tcounty",d.county);set("th-town",d.town);
+ set("th-ttotal",d.ttotal);set("th-tlocal",d.local);set("th-timported",d.imported);
+ set("h-serotype",d.serotypeTitle);set("k-serotype",d.serotype);set("k-countries",d.countries);
+ set("h-heat-levels",d.heatLevels);set("th-level",d.level);set("th-criteria",d.criteria);set("th-advice",d.advice);
+ set("h-guide-dengue",d.guideDengue);set("h-guide-heat",d.guideHeat);
+ set("h-subs",d.subs);set("btn-sub-add",d.addRule);
+ set("th-sub-county",d.county);set("th-sub-th",d.threshold);set("th-sub-state",d.state);
+ set("medical-warn",d.medical);
+ if(lastData)render();
+}
+function render(){
+ const d=t(),j=lastData,ok=j.status==="ok";
+ document.getElementById("c-total").textContent=ok?`${j.total_cases} (${j.local_cases} / ${j.imported_cases})`:d.unknown;
+ document.getElementById("c-local30").textContent=ok?j.local_30d:d.unknown;
+ document.getElementById("c-latest").textContent=ok&&j.latest_onset?d.latestOnset+": "+j.latest_onset:"";
+ let meta="";
+ if(!ok)meta=d.upstreamErr+(j.error?" ("+j.error+")":"");
+ if(j.fetched_at)meta+=(meta?" · ":"")+d.fetched+": "+new Date(j.fetched_at*1000).toLocaleString();
+ document.getElementById("meta").textContent=meta;
+ document.getElementById("attention-note").textContent=lang==="zh"?j.attention_note_zh:j.attention_note_en;
+ markers.clearLayers();
+ if(ok)for(const c of j.counties){
+  if(c.lat==null||c.lon==null)continue;
+  const r=6+Math.min(22,Math.sqrt(c.total)*2.2);
+  L.circleMarker([c.lat,c.lon],{radius:r,color:"#0f172a",weight:1,fillColor:c.color,fillOpacity:0.88})
+   .bindPopup(`<b>${esc(countyName(c))}</b><br>${esc(d.ctotal)}: ${c.total} · ${esc(d.local)}: ${c.local} · ${esc(d.imported)}: ${c.imported}<br>${esc(d.clocal30)}: ${c.local_30d} ${esc(d.attentionNames[c.attention]||c.attention)}<br>${esc(d.latest)}: ${esc(c.latest_onset||"-")}`)
+   .addTo(markers);
+ }
+ document.getElementById("county-rows").innerHTML=ok?j.counties.map(c=>
+  `<tr><td>${esc(countyName(c))}</td><td>${c.total}</td><td>${c.local}</td><td>${c.imported}</td>`+
+  `<td>${c.local_30d}</td><td>${c.local_90d}</td><td>${badge(c.attention,c.color)}</td>`+
+  `<td>${esc(c.latest_onset||"-")}</td></tr>`).join("")
+  :`<tr><td colspan="8">${esc(d.noData)} — ${esc(d.unknown)}</td></tr>`;
+ for(const id of ["trend-county","sub-county"]){
+  const sel=document.getElementById(id),prev=sel.value;
+  sel.innerHTML=(id==="trend-county"?`<option value="">${esc(d.allTaiwan)}</option>`:"")+
+   (ok?j.counties.map(c=>`<option value="${esc(c.county)}">${esc(countyName(c))}</option>`).join(""):"");
+  if([...sel.options].some(o=>o.value===prev))sel.value=prev;
+ }
+ document.getElementById("township-rows").innerHTML=ok&&j.townships_top.length?j.townships_top.map(w=>
+  `<tr><td>${esc(countyName(w))}</td><td>${lang==="en"?"-":esc(w.township)}</td><td>${w.total}</td><td>${w.local}</td><td>${w.imported}</td></tr>`).join("")
+  :`<tr><td colspan="5">${esc(d.noData)} — ${esc(d.unknown)}</td></tr>`;
+ document.getElementById("township-note").textContent=d.townshipNote+(lang==="en"?" "+d.townshipEnNote:"");
+ const sero=ok?j.serotypes.map(s=>`${esc(lang==="en"?(SEROTYPE_EN[s.name]||d.unspecified):s.name)}: ${s.count}`).join(" · "):"";
+ document.getElementById("c-serotype").textContent=ok?(sero+(sero?" · ":"")+d.unspecified+": "+j.serotype_unspecified):d.unknown;
+ document.getElementById("c-countries").textContent=ok&&j.imported_countries.length
+  ?j.imported_countries.map(s=>`${esc(lang==="en"?(COUNTRY_EN[s.name]||"Other"):s.name)}: ${s.count}`).join(" · "):d.unknown;
+ document.getElementById("disclaimer").textContent=(lang==="zh"?j.disclaimer_zh:j.disclaimer_en)+" ";
+ const a=document.createElement("a");a.href=j.official_site;a.textContent="cdc.gov.tw";a.target="_blank";a.rel="noopener";
+ document.getElementById("disclaimer").appendChild(a);
+ renderHeat();renderGuidance();renderTrend();
+}
+function renderHeat(){
+ const d=t();
+ if(lastHeat){
+  const h=lastHeat;
+  document.getElementById("c-heat").textContent=h.status==="ok"&&h.heat_alerts.length
+   ?h.heat_alerts.length+" "+d.heatAlerts:d.unknown;
+  document.getElementById("heat-note").textContent=lang==="zh"?h.note_zh:h.note_en;
+ }
+ if(lastNcdr){
+  const n=lastNcdr;
+  document.getElementById("c-ncdr").textContent=n.status==="ok"
+   ?(n.heat_alerts.length?n.heat_alerts.length:d.ncdrNone):d.unknown;
+  document.getElementById("ncdr-note").textContent=lang==="zh"?n.note_zh:n.note_en;
+  document.getElementById("ncdr-list").innerHTML=(lang==="zh"&&n.heat_alerts.length)
+   ?"<table><tbody>"+n.heat_alerts.map(x=>
+     `<tr><td>${esc(x.category)}</td><td>${esc(x.title)}</td><td>${esc(x.updated)}</td>`+
+     `<td><a href="${esc(x.link)}" target="_blank" rel="noopener">CAP</a></td></tr>`).join("")+"</tbody></table>"
+   :"";
+ }
+}
+function renderGuidance(){
+ if(!lastGuidance)return;
+ const g=lastGuidance;
+ const card=x=>`<div class="card"><h3>${esc(lang==="zh"?x.title_zh:x.title_en)}</h3><p>${esc(lang==="zh"?x.body_zh:x.body_en)}</p></div>`;
+ document.getElementById("guide-dengue").innerHTML=g.dengue.map(card).join("");
+ document.getElementById("guide-heat").innerHTML=g.heat.map(card).join("");
+ document.getElementById("heat-level-rows").innerHTML=g.heat_levels.map(l=>
+  `<tr><td><span class="badge" style="background:${l.color}">${esc(lang==="zh"?l.name_zh:l.name_en)}</span></td>`+
+  `<td>${esc(lang==="zh"?l.criteria_zh:l.criteria_en)}</td><td>${esc(lang==="zh"?l.advice_zh:l.advice_en)}</td></tr>`).join("");
+ document.getElementById("guide-source").textContent=lang==="zh"?g.source_zh:g.source_en;
+}
+function renderTrend(){
+ const svg=document.getElementById("trend");
+ if(!lastTrend){svg.innerHTML="";return}
+ document.getElementById("trend-note").textContent=lang==="zh"?lastTrend.note_zh:lastTrend.note_en;
+ const m=lastTrend.monthly,max=Math.max(1,...m.map(x=>x.total));
+ const bw=720/m.length;
+ svg.innerHTML=m.map((x,i)=>{
+  const lh=(x.local/max)*120,ih=(x.imported/max)*120;
+  const bx=i*bw+6,w=bw-12;
+  return `<rect x="${bx}" y="${140-lh}" width="${w}" height="${lh}" fill="#ed1c24"/>`+
+   `<rect x="${bx}" y="${140-lh-ih}" width="${w}" height="${ih}" fill="#38bdf8"/>`+
+   `<text x="${bx+w/2}" y="154" fill="#94a3b8" font-size="10" text-anchor="middle">${x.month.slice(2)}</text>`+
+   (x.total?`<text x="${bx+w/2}" y="${132-lh-ih}" fill="#e2e8f0" font-size="11" text-anchor="middle">${x.total}</text>`:"");
+ }).join("");
+}
+async function loadTrend(){
+ const county=document.getElementById("trend-county").value;
+ lastTrend=await (await fetch("/api/trend"+(county?"?county="+encodeURIComponent(county):""))).json();
+ renderTrend();
+}
+async function loadSubs(){
+ const d=t();
+ const j=await (await fetch("/api/subscriptions")).json();
+ document.getElementById("sub-note").textContent=lang==="zh"?j.note_zh:j.note_en;
+ document.getElementById("sub-rows").innerHTML=j.rules.map(r=>
+  `<tr><td>${esc(lang==="en"?r.county_en:r.county)}</td><td>${r.threshold}</td>`+
+  `<td>${esc(d.ruleStates[r.state]||r.state)}</td>`+
+  `<td><button class="ghost" data-del="${esc(r.id)}">${esc(d.del)}</button></td></tr>`).join("");
+ document.querySelectorAll("[data-del]").forEach(b=>b.onclick=async()=>{
+  await fetch("/api/subscriptions/delete",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:b.dataset.del})});
+  loadSubs();
+ });
+}
+async function load(refresh){
+ lastGuidance=await (await fetch("/api/guidance")).json();
+ lastData=await (await fetch(refresh?"/api/refresh":"/api/dengue",{method:refresh?"POST":"GET"})).json();
+ render();loadTrend();loadSubs();
+ lastHeat=await (await fetch("/api/heat")).json();
+ lastNcdr=await (await fetch("/api/ncdr")).json();
+ renderHeat();
+}
+document.getElementById("btn-refresh").onclick=()=>load(true);
+document.getElementById("btn-lang").onclick=()=>{lang=lang==="zh"?"en":"zh";localStorage.setItem("dengue-heat-lang",lang);applyLang();load(false)};
+document.getElementById("trend-county").onchange=loadTrend;
+document.getElementById("btn-sub-add").onclick=async()=>{
+ const county=document.getElementById("sub-county").value;
+ const threshold=+document.getElementById("sub-threshold").value;
+ if(!county||!threshold)return;
+ await fetch("/api/subscriptions",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({county,threshold})});
+ loadSubs();
+};
+applyLang();load(false);
+</script>
+</body>
+</html>

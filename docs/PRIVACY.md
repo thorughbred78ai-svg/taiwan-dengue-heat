@@ -1,0 +1,27 @@
+# Privacy / 隱私說明
+
+Creator: HHHuang. License: MIT.
+
+- 本服務在本機 `127.0.0.1` 運行，無登入、無遙測、無分析追蹤。
+  This service runs locally on `127.0.0.1` with no login, telemetry, or analytics.
+- 個資最小化：疾管署上游 CSV 含居住村里、最小統計區與中心點座標、性別、
+  年齡層等細粒度欄位；本專案解析時直接丟棄這些欄位，不儲存、不記錄、
+  不回傳，僅聚合至縣市與鄉鎮。地圖標記為縣市約略中心，非病例位置。
+  Personal-data minimisation: village, minimum-statistical-area, coordinate,
+  gender and age columns in the upstream CDC CSV are dropped at parse time,
+  never stored, logged or served; aggregation is county/township only and
+  map markers are approximate county centres, not case locations.
+- 金鑰（`CWA_API_KEY`，選配）僅由環境變數讀取，只送往氣象署 CWA 官方
+  端點，不儲存、不記錄、不回傳前端、不外傳第三方。
+  The optional key is read from an env var only and sent only to the official
+  CWA endpoint; never stored, logged, returned, or shared.
+- 本機資料僅 `data/subscriptions.json`（訂閱規則 demo），留在使用者機器上
+  且被 gitignore。Local data is only demo subscription rules, kept on the
+  user's machine and git-ignored.
+- 瀏覽器會向 OpenStreetMap／國土測繪中心 NLSC 載入地圖圖磚，及 unpkg 的
+  Leaflet 函式庫；除此之外前端不連外。
+  The browser loads map tiles (OpenStreetMap / NLSC) and Leaflet from unpkg;
+  the frontend makes no other external calls.
+- Telegram 範例（`telegram/`）未預先連接；使用者以自己的 bot token 啟動，
+  token 僅由環境變數讀取。The Telegram example is not pre-connected; the
+  token comes from an env var only.
