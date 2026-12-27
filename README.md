@@ -32,7 +32,7 @@
 建議，協助社區與戶外工作者及早準備。
 
 ### 功能
-- 縣市 GIS 地圖（Leaflet，OpenStreetMap／國土測繪中心 NLSC 底圖切換），
+- 縣市 GIS 地圖（MapLibre GL JS，OpenStreetMap／國土測繪中心 NLSC 底圖切換），
   依近 30 日本土病例關注等級著色、病例數決定標記大小；標記為縣市
   約略中心，**非病例位置**
 - 縣市彙總（近 12 月總計／本土／境外移入、近 30／90 日本土、最新發病日）、
@@ -89,7 +89,7 @@ sources), CWA heat warnings and heat-injury index (optional key), NCDR
 public alerts, and prevention guidance.
 
 ### Features
-- County GIS map (Leaflet, OpenStreetMap / NLSC basemap toggle), coloured by
+- County GIS map (MapLibre GL JS, OpenStreetMap / NLSC basemap toggle), coloured by
   a last-30-day local-case attention level, marker size by case count;
   markers are approximate county centres, **never case locations**
 - County summary (12-month total / local / imported, local cases in the last
@@ -147,3 +147,8 @@ cargo run --release              # http://127.0.0.1:8935
   counts and the CSV export
 
 Creator: HHHuang. See also the [Taiwan Water Open Series](https://github.com/thorughbred78ai-svg/taiwan-water-open-series).
+
+## 地圖引擎 / Map engine
+
+- 繁體中文：互動地圖使用 MapLibre GL JS 4.7.1 與 OpenFreeMap 向量圖磚（OpenStreetMap 資料）；NLSC 臺灣通用電子地圖與 WMS 疊圖仍可切換。縮放、拖曳、popup 與搜尋行為維持不變；無資料或無法判讀時不標示安全。
+- English: Interactive maps use MapLibre GL JS 4.7.1 with OpenFreeMap vector tiles (OpenStreetMap data); NLSC e-Map raster and WMS overlays remain switchable. Zoom, pan, popups and search are preserved; missing or cannot-judge data is never shown as safe.

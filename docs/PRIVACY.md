@@ -19,8 +19,8 @@ Creator: HHHuang. License: MIT.
   且被 gitignore。Local data is only demo subscription rules, kept on the
   user's machine and git-ignored.
 - 瀏覽器會向 OpenStreetMap／國土測繪中心 NLSC 載入地圖圖磚，及 unpkg 的
-  Leaflet 函式庫；除此之外前端不連外。
-  The browser loads map tiles (OpenStreetMap / NLSC) and Leaflet from unpkg;
+  MapLibre GL JS 函式庫；除此之外前端不連外。
+  The browser loads map tiles (OpenStreetMap / NLSC) and MapLibre GL JS from unpkg;
   the frontend makes no other external calls.
 - Telegram 範例（`telegram/`）未預先連接；使用者以自己的 bot token 啟動，
   token 僅由環境變數讀取。The Telegram example is not pre-connected; the
