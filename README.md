@@ -38,6 +38,10 @@
 - 縣市彙總（近 12 月總計／本土／境外移入、近 30／90 日本土、最新發病日）、
   鄉鎮聚合前 20、血清型分布、境外移入感染國家
 - 趨勢：全國或單一縣市近 12 個月與近 26 週（依發病日，本土／境外堆疊）
+- 時間序列：75 條全國／縣市每日、每週、每月歷線（依發病日），含統計摘要與 CSV；
+  每日序列只至資料最新發病日，之後不補零
+- 指標儀表板：近 7／30／90 日本土病例、7 日動能、境外占比、縣市關注分布、
+  資料完整度／新鮮度，以及 CWA／NCDR 高溫指標（本機彙總，非官方警戒）
 - 高溫：氣象署 CWA 高溫特報 `W-C0033-005` 與熱傷害指數 `M-A0085-001`
   （選配 `CWA_API_KEY`）；NCDR 民生示警 feed 篩選高溫／熱傷害類（免金鑰）
 - 防治建議：巡倒清刷、防蚊、疑似症狀就醫（1922）、高溫黃／橙／紅燈號
@@ -74,7 +78,8 @@ cargo run --release              # http://127.0.0.1:8935
 - 縣市關注等級為本機透明啟發式（依近 30 日本土病例數），非疾管署官方分級
 - 個案細粒度欄位（村里／最小統計區／座標／性別／年齡）解析時即丟棄；
   地圖標記為縣市約略中心，非病例位置
-- 趨勢依發病日彙總，通報與研判有時間差，近期週別可能續增
+- 趨勢依發病日彙總，通報與研判有時間差，近期週別可能續增；指標為本機彙總，
+  非官方警戒，前 7 日本土病例為 0 時動能百分比無法判讀
 - 金鑰不儲存、不記錄、不回傳前端，只送往 CWA 官方端點
 - 本機 127.0.0.1 無登入，勿直接公開至網際網路
 
@@ -97,6 +102,12 @@ public alerts, and prevention guidance.
   distribution, imported-case source countries
 - Trends: national or per-county, last 12 months and last 26 weeks by onset
   date, local/imported stacked
+- Time series: 75 national/county daily, weekly and monthly series by onset
+  date, with summary statistics and CSV; daily points stop at the latest
+  onset in the payload and are never zero-filled after it
+- Indicator dashboard: local cases over 7/30/90 days, 7-day momentum,
+  imported share, county attention distribution, data completeness/freshness,
+  and CWA/NCDR heat indicators (local aggregates, not official alerts)
 - Heat: CWA heat warning `W-C0033-005` and heat-injury index `M-A0085-001`
   (optional `CWA_API_KEY`); NCDR public-alert feed filtered to heat
   categories (keyless)
@@ -139,7 +150,8 @@ cargo run --release              # http://127.0.0.1:8935
 - Case-level columns (village / statistical area / coordinates / gender /
   age) are dropped at parse time; map markers are approximate county centres
 - Trends use onset date; reporting and confirmation lag means recent weeks
-  may still rise
+  may still rise. Indicators are local aggregates, not official alerts; when
+  the previous 7 days had zero local cases, momentum percentage cannot be judged
 - The key is never stored, logged, or returned to the frontend; it is sent
   only to the official CWA endpoint
 - Binds 127.0.0.1 with no login; do not expose directly to the internet

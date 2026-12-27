@@ -752,18 +752,22 @@ async fn fetch_heat() -> Value {
     })
 }
 
-async fn api_heat(State(state): State<Arc<AppState>>) -> Json<Value> {
+async fn get_heat(state: &Arc<AppState>) -> Value {
     {
         let c = state.heat_cache.lock().unwrap();
         if let Some((t, v)) = &*c {
             if t.elapsed() < Duration::from_secs(CACHE_TTL_SECS) {
-                return Json(v.clone());
+                return v.clone();
             }
         }
     }
     let v = fetch_heat().await;
     *state.heat_cache.lock().unwrap() = Some((Instant::now(), v.clone()));
-    Json(v)
+    v
+}
+
+async fn api_heat(State(state): State<Arc<AppState>>) -> Json<Value> {
+    Json(get_heat(&state).await)
 }
 
 // -------------------------------------------------------------------- NCDR
@@ -873,18 +877,22 @@ async fn fetch_ncdr() -> Value {
     }
 }
 
-async fn api_ncdr(State(state): State<Arc<AppState>>) -> Json<Value> {
+async fn get_ncdr(state: &Arc<AppState>) -> Value {
     {
         let c = state.ncdr_cache.lock().unwrap();
         if let Some((t, v)) = &*c {
             if t.elapsed() < Duration::from_secs(CACHE_TTL_SECS) {
-                return Json(v.clone());
+                return v.clone();
             }
         }
     }
     let v = fetch_ncdr().await;
     *state.ncdr_cache.lock().unwrap() = Some((Instant::now(), v.clone()));
-    Json(v)
+    v
+}
+
+async fn api_ncdr(State(state): State<Arc<AppState>>) -> Json<Value> {
+    Json(get_ncdr(&state).await)
 }
 
 // ---------------------------------------------------------------- guidance
@@ -949,6 +957,537 @@ async fn api_guidance() -> Json<Value> {
             { "name_zh": "緊急救護", "name_en": "Emergency", "number": "119" },
         ],
     }))
+}
+
+// ------------------------------------------------- time series + indicators
+// Series are aggregated locally from the CDC latest-12-months file by onset
+// date after case-level columns have already been dropped. Daily points run
+// from the earliest to the latest onset in the payload (zero-filled between
+// those dates); weekly points are 52 consecutive 7-day buckets ending on the
+// latest onset; monthly points are the 12 calendar months ending with the
+// latest-onset month. Dates after the latest onset are never zero-filled,
+// because reporting lag would make them look falsely empty.
+#[derive(Clone)]
+struct SeriesDef {
+    id: String,
+    name_zh: String,
+    name_en: String,
+    unit: &'static str,
+    granularity: &'static str,
+    metric: &'static str,
+    county: Option<String>,
+}
+
+fn series_defs() -> Vec<SeriesDef> {
+    let mut defs = Vec::new();
+    for (granularity, gran_zh, gran_en) in [
+        ("daily", "每日", "Daily"),
+        ("weekly", "每週", "Weekly"),
+        ("monthly", "每月", "Monthly"),
+    ] {
+        for (metric, metric_zh, metric_en) in [
+            ("total", "確定病例", "confirmed cases"),
+            ("local", "本土病例", "local cases"),
+            ("imported", "境外移入病例", "imported cases"),
+        ] {
+            defs.push(SeriesDef {
+                id: format!("national_{granularity}_{metric}"),
+                name_zh: format!("全國{gran_zh}{metric_zh}"),
+                name_en: format!("National {gran_en} {metric_en}"),
+                unit: "cases",
+                granularity,
+                metric,
+                county: None,
+            });
+        }
+        for (county, county_en, _, _) in COUNTIES {
+            defs.push(SeriesDef {
+                id: format!("county_{granularity}_local:{county}"),
+                name_zh: format!("{county}{gran_zh}本土病例"),
+                name_en: format!("{county_en} {gran_en} local cases"),
+                unit: "cases",
+                granularity,
+                metric: "local",
+                county: Some(county.to_string()),
+            });
+        }
+    }
+    defs
+}
+
+fn series_value(rows: &[CaseRow], def: &SeriesDef, start: i64, end: i64) -> i64 {
+    rows.iter()
+        .filter(|r| {
+            def.county.as_deref().map(|c| r.county == c).unwrap_or(true)
+                && match def.metric {
+                    "local" => !r.imported,
+                    "imported" => r.imported,
+                    _ => true,
+                }
+                && r.onset_days.map(|d| d >= start && d <= end).unwrap_or(false)
+        })
+        .map(|r| r.cases)
+        .sum()
+}
+
+fn series_points(rows: &[CaseRow], def: &SeriesDef) -> Vec<Value> {
+    let onset: Vec<i64> = rows.iter().filter_map(|r| r.onset_days).collect();
+    let (Some(earliest), Some(latest)) = (onset.iter().min().copied(), onset.iter().max().copied())
+    else {
+        return Vec::new();
+    };
+    let point = |start: i64, end: i64, date: String| {
+        json!({
+            "t": start * 86400 - 8 * 3600,
+            "date": date,
+            "period_start": fmt_days(start),
+            "period_end": fmt_days(end),
+            "value": series_value(rows, def, start, end),
+        })
+    };
+    match def.granularity {
+        "daily" => (earliest..=latest)
+            .map(|d| point(d, d, fmt_days(d)))
+            .collect(),
+        "weekly" => (0..52)
+            .rev()
+            .map(|back| {
+                let end = latest - back * 7;
+                point(end - 6, end, fmt_days(end))
+            })
+            .collect(),
+        _ => {
+            let (latest_year, latest_month, _) = days_to_ymd(latest);
+            (0..12)
+                .rev()
+                .map(|back| {
+                    let idx = latest_year * 12 + (latest_month as i64 - 1) - back;
+                    let year = idx.div_euclid(12);
+                    let month = (idx.rem_euclid(12) + 1) as u32;
+                    let start = days_from_civil(year, month, 1);
+                    let next_idx = idx + 1;
+                    let next = days_from_civil(
+                        next_idx.div_euclid(12),
+                        (next_idx.rem_euclid(12) + 1) as u32,
+                        1,
+                    );
+                    point(start, (next - 1).min(latest), format!("{year:04}-{month:02}"))
+                })
+                .collect()
+        }
+    }
+}
+
+fn series_stats(points: &[Value], granularity: &str) -> Value {
+    let values: Vec<i64> = points
+        .iter()
+        .filter_map(|p| p["value"].as_i64())
+        .collect();
+    if values.is_empty() {
+        return json!({
+            "points": 0, "sum": null, "min": null, "max": null, "mean": null,
+            "first": null, "last": null, "change": null, "trend": "cannot_judge",
+            "recent_window_sum": null, "previous_window_sum": null,
+        });
+    }
+    let window = match granularity {
+        "daily" => 30,
+        "weekly" => 4,
+        _ => 3,
+    }
+    .min(values.len());
+    let recent: i64 = values[values.len() - window..].iter().sum();
+    let previous: Option<i64> = if values.len() >= window * 2 {
+        Some(values[values.len() - window * 2..values.len() - window].iter().sum())
+    } else {
+        None
+    };
+    let trend = match previous {
+        Some(p) if recent > p => "rising",
+        Some(p) if recent < p => "falling",
+        Some(_) => "flat",
+        None => "cannot_judge",
+    };
+    json!({
+        "points": values.len(),
+        "sum": values.iter().sum::<i64>(),
+        "min": values.iter().min(),
+        "max": values.iter().max(),
+        "mean": (values.iter().sum::<i64>() as f64 / values.len() as f64 * 10.0).round() / 10.0,
+        "first": values.first(),
+        "last": values.last(),
+        "change": values.last().unwrap() - values.first().unwrap(),
+        "trend": trend,
+        "recent_window_points": window,
+        "recent_window_sum": recent,
+        "previous_window_sum": previous,
+    })
+}
+
+fn ts_note() -> (&'static str, &'static str) {
+    (
+        "歷線由疾管署近12個月每日確定病例依發病日於本機聚合（個案細粒度欄位解析時已丟棄）；每日序列僅至資料最新發病日，之後不補零，避免通報時間差造成假性空白。抓取失敗時無法判讀，不代表無疫情或安全；近期資料可能因通報與研判續增。",
+        "Series are locally aggregated by onset date from Taiwan CDC daily confirmed cases for the latest 12 months (case-level columns are dropped at parse time). Daily points stop at the latest onset in the payload and are never zero-filled after it, so reporting lag cannot create a false gap. A failed fetch means cannot judge, never no outbreak or safe; recent periods may still rise as reports are confirmed.",
+    )
+}
+
+#[derive(Deserialize)]
+struct TsQuery {
+    series: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn api_timeseries(State(state): State<Arc<AppState>>, Query(q): Query<TsQuery>) -> Response {
+    let data = get_dengue(&state, false).await;
+    let defs = series_defs();
+    let (note_zh, note_en) = ts_note();
+    let known = data.status == "ok";
+    if let Some(id) = q.series.as_deref().filter(|s| !s.is_empty()) {
+        let Some(def) = defs.iter().find(|d| d.id == id) else {
+            return (StatusCode::NOT_FOUND, Json(json!({
+                "status": "unknown_series", "judgement": "cannot_judge", "series": id,
+                "error": "unknown series id; GET /api/timeseries lists the catalog",
+                "note_zh": note_zh, "note_en": note_en,
+                "official_site": "https://www.cdc.gov.tw",
+            }))).into_response();
+        };
+        let mut points = if known { series_points(&data.rows, def) } else { Vec::new() };
+        let stats = series_stats(&points, def.granularity);
+        let limit = q.limit.unwrap_or(1000).clamp(1, 1000);
+        if points.len() > limit {
+            points.drain(..points.len() - limit);
+        }
+        return Json(json!({
+            "status": if known { "ok" } else { "cannot_judge" },
+            "judgement": if known { "known" } else { "cannot_judge" },
+            "data_status": data.status,
+            "series": def.id, "name_zh": def.name_zh, "name_en": def.name_en,
+            "unit": def.unit, "granularity": def.granularity, "metric": def.metric,
+            "county": def.county,
+            "county_en": def.county.as_deref().map(county_en),
+            "source_zh": "疾管署開放資料 Dengue_Daily_last12m.csv（本機依發病日聚合）",
+            "source_en": "Taiwan CDC open data Dengue_Daily_last12m.csv (locally aggregated by onset date)",
+            "points": points, "stats": stats,
+            "note_zh": note_zh, "note_en": note_en,
+            "official_site": "https://www.cdc.gov.tw",
+        })).into_response();
+    }
+    let catalog: Vec<Value> = defs
+        .iter()
+        .map(|d| {
+            let points = if known { series_points(&data.rows, d) } else { Vec::new() };
+            json!({
+                "id": d.id, "name_zh": d.name_zh, "name_en": d.name_en,
+                "unit": d.unit, "granularity": d.granularity, "metric": d.metric,
+                "county": d.county, "county_en": d.county.as_deref().map(county_en),
+                "points": points.len(),
+                "judgement": if known { "known" } else { "cannot_judge" },
+                "first_date": points.first().map(|p| p["date"].clone()),
+                "last_date": points.last().map(|p| p["date"].clone()),
+                "query": format!("/api/timeseries?series={}", url_encode(&d.id)),
+                "csv": format!("/api/timeseries.csv?series={}", url_encode(&d.id)),
+            })
+        })
+        .collect();
+    Json(json!({
+        "status": if known { "ok" } else { "cannot_judge" },
+        "judgement": if known { "known" } else { "cannot_judge" },
+        "data_status": data.status, "fetched_at": data.fetched_at,
+        "series": catalog, "note_zh": note_zh, "note_en": note_en,
+        "official_site": "https://www.cdc.gov.tw",
+    })).into_response()
+}
+
+async fn api_timeseries_csv(State(state): State<Arc<AppState>>, Query(q): Query<TsQuery>) -> Response {
+    let data = get_dengue(&state, false).await;
+    let defs = series_defs();
+    let selected: Vec<&SeriesDef> = match q.series.as_deref().filter(|s| !s.is_empty()) {
+        Some(id) => {
+            if !defs.iter().any(|d| d.id == id) {
+                return (StatusCode::NOT_FOUND,
+                    [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+                    "unknown series id; GET /api/timeseries lists the catalog\n").into_response();
+            }
+            defs.iter().filter(|d| d.id == id).collect()
+        }
+        None => defs.iter().collect(),
+    };
+    let mut out = String::from("series,date,period_start,period_end,timestamp_epoch,value,unit\n");
+    if data.status == "ok" {
+        for def in selected {
+            let mut points = series_points(&data.rows, def);
+            let limit = q.limit.unwrap_or(1000).clamp(1, 1000);
+            if points.len() > limit {
+                points.drain(..points.len() - limit);
+            }
+            for p in points {
+                out.push_str(&format!("{},{},{},{},{},{},{}\n",
+                    csv_escape(&def.id),
+                    csv_escape(p["date"].as_str().unwrap_or("")),
+                    csv_escape(p["period_start"].as_str().unwrap_or("")),
+                    csv_escape(p["period_end"].as_str().unwrap_or("")),
+                    p["t"], p["value"], csv_escape(def.unit)));
+            }
+        }
+    }
+    ([(header::CONTENT_TYPE, "text/csv; charset=utf-8")], out).into_response()
+}
+
+fn indicator(
+    id: &str,
+    name_zh: &str,
+    name_en: &str,
+    value: Option<f64>,
+    unit: &str,
+    detail_zh: String,
+    detail_en: String,
+) -> Value {
+    json!({
+        "id": id, "name_zh": name_zh, "name_en": name_en,
+        "value": value.map(|v| (v * 10.0).round() / 10.0), "unit": unit,
+        "judgement": if value.is_some() { "known" } else { "cannot_judge" },
+        "detail_zh": detail_zh, "detail_en": detail_en,
+    })
+}
+
+fn build_indicators(data: &DengueData, heat: &Value, ncdr: &Value, today: i64, now: i64) -> Value {
+    let rows = &data.rows;
+    let known = data.status == "ok";
+    let cj_zh = "疾管署資料抓取失敗：無法判讀，不代表無疫情、安全或官方警戒狀態".to_string();
+    let cj_en = "CDC data fetch failed: cannot judge; never no outbreak, safe, or an official alert state".to_string();
+    let total: i64 = rows.iter().map(|r| r.cases).sum();
+    let local: i64 = rows.iter().filter(|r| !r.imported).map(|r| r.cases).sum();
+    let imported = total - local;
+    let in_window = |start_offset: i64, end_offset: i64, local_only: bool| -> i64 {
+        rows.iter()
+            .filter(|r| {
+                (!local_only || !r.imported)
+                    && r.onset_days
+                        .map(|d| today - d >= start_offset && today - d <= end_offset && d <= today)
+                        .unwrap_or(false)
+            })
+            .map(|r| r.cases)
+            .sum()
+    };
+    // Anchor 7-day momentum on the latest onset in the payload, not today:
+    // anchoring on today would turn reporting lag into a false decline.
+    let latest_onset = rows.iter().filter_map(|r| r.onset_days).max();
+    let anchor = latest_onset.unwrap_or(today);
+    let anchored_local = |start_offset: i64, end_offset: i64| -> i64 {
+        rows.iter()
+            .filter(|r| {
+                !r.imported
+                    && r.onset_days
+                        .map(|d| anchor - d >= start_offset && anchor - d <= end_offset)
+                        .unwrap_or(false)
+            })
+            .map(|r| r.cases)
+            .sum()
+    };
+    let local_7d = anchored_local(0, 6);
+    let previous_local_7d = anchored_local(7, 13);
+    let counties = summarize_counties(rows, today);
+    let counties_with_local_30d = counties.iter().filter(|c| c.local_30d > 0).count();
+    let mut attention = serde_json::Map::new();
+    for level in ["none_recorded", "watch", "elevated", "high"] {
+        attention.insert(
+            level.into(),
+            json!(counties.iter().filter(|c| c.attention == level).count()),
+        );
+    }
+    let mut attention_ind = indicator(
+        "attention_distribution",
+        "縣市關注等級分布",
+        "Counties by attention level",
+        if known {
+            Some(counties.iter().filter(|c| c.attention != "none_recorded").count() as f64)
+        } else {
+            None
+        },
+        "counties",
+        if known {
+            "本機啟發式（近30日本土病例），非疾管署官方分級；無紀錄不代表安全".into()
+        } else {
+            cj_zh.clone()
+        },
+        if known {
+            "Local heuristic from local cases in the last 30 days, not an official CDC grading; none recorded never means safe".into()
+        } else {
+            cj_en.clone()
+        },
+    );
+    attention_ind["distribution"] = Value::Object(attention);
+    let top = counties.first();
+    let onset_cases: i64 = rows
+        .iter()
+        .filter(|r| r.onset_days.is_some())
+        .map(|r| r.cases)
+        .sum();
+    let serotype_specified: i64 = rows
+        .iter()
+        .filter(|r| !r.serotype.trim().is_empty())
+        .map(|r| r.cases)
+        .sum();
+    let pct = |part: i64, whole: i64| -> Option<f64> {
+        if known && whole > 0 {
+            Some(part as f64 * 100.0 / whole as f64)
+        } else {
+            None
+        }
+    };
+    let heat_known = heat["judgement"].as_str() == Some("known");
+    let heat_alerts = heat["heat_alerts"].as_array().map(|a| a.len());
+    let ncdr_known = ncdr["judgement"].as_str() == Some("known");
+    let ncdr_alerts = ncdr["heat_alerts"].as_array().map(|a| a.len());
+    let indicators = vec![
+        indicator("total_cases_12m", "近12月確定病例", "Confirmed cases, last 12 months",
+            if known { Some(total as f64) } else { None }, "cases",
+            if known { "依發病日彙總之疾管署近12個月資料".into() } else { cj_zh.clone() },
+            if known { "Taiwan CDC latest-12-months data aggregated by onset date".into() } else { cj_en.clone() }),
+        indicator("local_cases_12m", "近12月本土病例", "Local cases, last 12 months",
+            if known { Some(local as f64) } else { None }, "cases",
+            if known { "非境外移入病例".into() } else { cj_zh.clone() },
+            if known { "Cases not classified as imported".into() } else { cj_en.clone() }),
+        indicator("imported_cases_12m", "近12月境外移入病例", "Imported cases, last 12 months",
+            if known { Some(imported as f64) } else { None }, "cases",
+            if known { "境外移入病例".into() } else { cj_zh.clone() },
+            if known { "Cases classified as imported".into() } else { cj_en.clone() }),
+        indicator("local_30d", "近30日本土病例", "Local cases, last 30 days",
+            if known { Some(in_window(0, 29, true) as f64) } else { None }, "cases",
+            if known { "以今日（台北時間）往前30日、依發病日；近期可能續增".into() } else { cj_zh.clone() },
+            if known { "Last 30 days from today (Taipei) by onset date; recent counts may still rise".into() } else { cj_en.clone() }),
+        indicator("local_90d", "近90日本土病例", "Local cases, last 90 days",
+            if known { Some(in_window(0, 89, true) as f64) } else { None }, "cases",
+            if known { "以今日（台北時間）往前90日、依發病日".into() } else { cj_zh.clone() },
+            if known { "Last 90 days from today (Taipei) by onset date".into() } else { cj_en.clone() }),
+        indicator("total_30d", "近30日確定病例", "Confirmed cases, last 30 days",
+            if known { Some(in_window(0, 29, false) as f64) } else { None }, "cases",
+            if known { "本土與境外移入合計".into() } else { cj_zh.clone() },
+            if known { "Local and imported cases combined".into() } else { cj_en.clone() }),
+        indicator("local_7d", "最新發病日前7日本土病例", "Local cases, 7 days to latest onset",
+            if known { Some(local_7d as f64) } else { None }, "cases",
+            if known { format!("以資料最新發病日為錨點，前7日 {} 例；避免通報時間差造成假性下降", previous_local_7d) } else { cj_zh.clone() },
+            if known { format!("Anchored on the latest onset in the data; previous 7 days: {} cases. Anchoring avoids a false decline from reporting lag", previous_local_7d) } else { cj_en.clone() }),
+        indicator("local_7d_momentum_pct", "本土病例7日動能", "Local-case 7-day momentum",
+            if known && previous_local_7d > 0 {
+                Some((local_7d - previous_local_7d) as f64 * 100.0 / previous_local_7d as f64)
+            } else { None }, "%",
+            if known && previous_local_7d > 0 {
+                format!("以最新發病日為錨點，近7日 {} 例對前7日 {} 例之變化；非官方警戒指標", local_7d, previous_local_7d)
+            } else if known {
+                "前7日本土病例為0，百分比無法判讀；不代表無風險".into()
+            } else { cj_zh.clone() },
+            if known && previous_local_7d > 0 {
+                format!("Anchored on the latest onset: change from {} cases in the previous 7 days to {} in the last 7 days; not an official alert indicator", previous_local_7d, local_7d)
+            } else if known {
+                "Previous 7 days had zero local cases, so a percentage cannot be judged; never means no risk".into()
+            } else { cj_en.clone() }),
+        indicator("imported_share_pct", "境外移入占比", "Imported share",
+            pct(imported, total), "%",
+            if known { "近12月境外移入病例占確定病例比例".into() } else { cj_zh.clone() },
+            if known { "Imported share of confirmed cases in the last 12 months".into() } else { cj_en.clone() }),
+        indicator("counties_with_local_30d", "近30日有本土病例縣市", "Counties with local cases in last 30 days",
+            if known { Some(counties_with_local_30d as f64) } else { None }, "counties",
+            if known { "22縣市中近30日至少1例本土病例者；其餘為無紀錄，不代表安全".into() } else { cj_zh.clone() },
+            if known { "Of 22 counties, those with at least one local case in the last 30 days; the rest have none recorded, never safe".into() } else { cj_en.clone() }),
+        attention_ind,
+        indicator("top_county_local_30d", "最高縣市近30日本土病例", "Highest county local cases, last 30 days",
+            if known { top.map(|c| c.local_30d as f64) } else { None }, "cases",
+            match top {
+                Some(c) if known && c.local_30d > 0 => format!("{}（{}）", c.county, c.county_en),
+                Some(_) if known => "各縣市近30日皆無本土病例紀錄，不代表無傳播風險".into(),
+                _ => cj_zh.clone(),
+            },
+            match top {
+                Some(c) if known && c.local_30d > 0 => c.county_en.clone(),
+                Some(_) if known => "No county has a local case recorded in the last 30 days; never means no transmission risk".into(),
+                _ => cj_en.clone(),
+            }),
+        indicator("latest_onset_age_days", "最新發病日距今天數", "Days since latest onset",
+            if known { latest_onset.map(|d| (today - d).max(0) as f64) } else { None }, "days",
+            match latest_onset {
+                Some(d) if known => format!("最新發病日 {}；含通報與研判時間差", fmt_days(d)),
+                _ => cj_zh.clone(),
+            },
+            match latest_onset {
+                Some(d) if known => format!("Latest onset {}; includes reporting and confirmation lag", fmt_days(d)),
+                _ => cj_en.clone(),
+            }),
+        indicator("onset_date_completeness_pct", "發病日完整度", "Onset-date completeness",
+            pct(onset_cases, total), "%",
+            if known { format!("{}/{} 例有可解析發病日", onset_cases, total) } else { cj_zh.clone() },
+            if known { format!("{}/{} cases have a parseable onset date", onset_cases, total) } else { cj_en.clone() }),
+        indicator("serotype_specified_share_pct", "血清型註明占比", "Serotype-specified share",
+            pct(serotype_specified, total), "%",
+            if known { format!("{}/{} 例有血清型資料", serotype_specified, total) } else { cj_zh.clone() },
+            if known { format!("{}/{} cases carry serotype data", serotype_specified, total) } else { cj_en.clone() }),
+        indicator("townships_with_cases", "有病例紀錄鄉鎮數", "Townships with recorded cases",
+            if known { Some(summarize_townships(rows, 10000).len() as f64) } else { None }, "townships",
+            if known { "近12月聚合統計；不呈現村里或個案位置".into() } else { cj_zh.clone() },
+            if known { "Aggregated over the last 12 months; no village or case locations are shown".into() } else { cj_en.clone() }),
+        indicator("data_age_secs", "疾管署資料新鮮度（距抓取秒數）", "CDC data freshness (seconds since fetch)",
+            if known { data.fetched_at.map(|f| (now - f).max(0) as f64) } else { None }, "s",
+            if known { "本機快取10分鐘；上游發布與通報仍有時間差".into() } else { cj_zh.clone() },
+            if known { "Cached locally for 10 minutes; upstream publication and reporting lag still apply".into() } else { cj_en.clone() }),
+        indicator("cwa_heat_alert_count", "CWA 高溫特報項目", "CWA heat-warning items",
+            if heat_known { heat_alerts.map(|n| n as f64) } else { None }, "alerts",
+            if heat_known {
+                "氣象署 W-C0033-005 本機解析項目；正式警戒以氣象署公告為準".into()
+            } else {
+                "無金鑰、抓取失敗或未解析到特報項目：無法判讀，不代表無高溫風險".into()
+            },
+            if heat_known {
+                "Locally parsed CWA W-C0033-005 items; official CWA announcements prevail".into()
+            } else {
+                "No key, fetch failure, or no parsed warning item: cannot judge, never no heat risk".into()
+            }),
+        indicator("cwa_max_heat_index", "CWA 最高熱傷害指數", "CWA maximum heat-injury index",
+            heat["max_heat_index"].as_f64(), "index",
+            if heat["max_heat_index"].is_number() {
+                "氣象署 M-A0085-001 本機解析最高值".into()
+            } else {
+                "無金鑰或無可解析指數：無法判讀，不代表無熱傷害風險".into()
+            },
+            if heat["max_heat_index"].is_number() {
+                "Highest locally parsed value from CWA M-A0085-001".into()
+            } else {
+                "No key or no parseable index: cannot judge, never no heat-injury risk".into()
+            }),
+        indicator("ncdr_heat_alert_count", "NCDR 高溫類警報", "NCDR heat alerts",
+            if ncdr_known { ncdr_alerts.map(|n| n as f64) } else { None }, "alerts",
+            if ncdr_known {
+                "NCDR 民生示警 feed 中高溫／熱傷害類項目".into()
+            } else {
+                "feed 無高溫類項目或抓取失敗：無法判讀，不代表無高溫風險或安全".into()
+            },
+            if ncdr_known {
+                "Heat-category entries in the NCDR public-alert feed".into()
+            } else {
+                "No heat entry in the feed or fetch failed: cannot judge, never no heat risk or safe".into()
+            }),
+    ];
+    json!({
+        "status": if known { "ok" } else { "cannot_judge" },
+        "judgement": if known { "known" } else { "cannot_judge" },
+        "data_status": data.status,
+        "heat_status": heat["status"],
+        "ncdr_status": ncdr["status"],
+        "fetched_at": data.fetched_at,
+        "today_taipei": fmt_days(today),
+        "latest_onset": latest_onset.map(fmt_days),
+        "indicators": indicators,
+        "note_zh": "指標為本機彙總（疾管署近12月病例、CWA 選配高溫資料與 NCDR feed），非官方警戒或醫療建議；無資料、無金鑰或 feed 無項目一律無法判讀，不代表無疫情、無高溫風險或安全。正式資訊以疾管署與氣象署公告為準，防疫專線1922、熱傷害警訊119。",
+        "note_en": "Indicators are local aggregates (Taiwan CDC latest-12-months cases, optional CWA heat data, and the NCDR feed), not official alerts or medical advice. Missing data, a missing key, or an empty feed category is always cannot-judge, never no outbreak, no heat risk, or safe. Official CDC and CWA announcements prevail; epidemic hotline 1922, heat-injury emergencies 119.",
+        "official_site": "https://www.cdc.gov.tw",
+        "official_heat_site": "https://www.cwa.gov.tw",
+    })
+}
+
+async fn api_indicators(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let data = get_dengue(&state, false).await;
+    let heat = get_heat(&state).await;
+    let ncdr = get_ncdr(&state).await;
+    Json(build_indicators(&data, &heat, &ncdr, today_taipei_days(), now_epoch()))
 }
 
 // -------------------------------------------------------------------- APIs
@@ -1132,6 +1671,9 @@ async fn main() {
         .route("/api/dengue", get(api_dengue))
         .route("/api/refresh", post(api_refresh))
         .route("/api/trend", get(api_trend))
+        .route("/api/timeseries", get(api_timeseries))
+        .route("/api/timeseries.csv", get(api_timeseries_csv))
+        .route("/api/indicators", get(api_indicators))
         .route("/api/heat", get(api_heat))
         .route("/api/ncdr", get(api_ncdr))
         .route("/api/guidance", get(api_guidance))
@@ -1298,6 +1840,81 @@ mod tests {
         assert_eq!(rule_state(&rule, &cs, true), "not_triggered");
         let rule2 = Rule { threshold: 2, ..rule.clone() };
         assert_eq!(rule_state(&rule2, &cs, true), "triggered");
+    }
+
+    #[test]
+    fn timeseries_catalog_daily_weekly_monthly_and_county() {
+        let rows = parse_dengue_csv(SAMPLE);
+        let defs = series_defs();
+        assert_eq!(defs.len(), 75);
+        let daily = defs.iter().find(|d| d.id == "national_daily_total").unwrap();
+        let points = series_points(&rows, daily);
+        assert_eq!(points.first().unwrap()["date"], "2025/06/01");
+        assert_eq!(points.last().unwrap()["date"], "2026/12/21");
+        assert_eq!(points.iter().map(|p| p["value"].as_i64().unwrap()).sum::<i64>(), 5);
+        let stats = series_stats(&points, "daily");
+        assert_eq!(stats["sum"], 5);
+        assert_eq!(stats["max"], 2);
+
+        let weekly = defs.iter().find(|d| d.id == "national_weekly_local").unwrap();
+        let weekly_points = series_points(&rows, weekly);
+        assert_eq!(weekly_points.len(), 52);
+        assert_eq!(weekly_points.last().unwrap()["value"], 2);
+
+        let county = defs
+            .iter()
+            .find(|d| d.id == "county_monthly_local:高雄市")
+            .unwrap();
+        let county_points = series_points(&rows, county);
+        assert_eq!(county_points.len(), 12);
+        assert_eq!(county_points.last().unwrap()["date"], "2026-12");
+        assert_eq!(county_points.last().unwrap()["value"], 2);
+        assert_eq!(county_points.last().unwrap()["period_end"], "2026/12/21");
+        assert!(series_points(&[], daily).is_empty());
+        assert_eq!(series_stats(&[], "daily")["trend"], "cannot_judge");
+    }
+
+    #[test]
+    fn indicators_known_and_cannot_judge() {
+        let rows = parse_dengue_csv(SAMPLE);
+        let today = parse_date_days("2026/12/26").unwrap();
+        let data = DengueData {
+            status: "ok".into(),
+            error: None,
+            fetched_at: Some(1_000),
+            rows,
+        };
+        let heat = json!({
+            "status": "no_key", "judgement": "unknown",
+            "heat_alerts": [], "max_heat_index": null
+        });
+        let ncdr = json!({
+            "status": "ok", "judgement": "unknown", "heat_alerts": []
+        });
+        let v = build_indicators(&data, &heat, &ncdr, today, 1_060);
+        assert_eq!(v["judgement"], "known");
+        let by_id = |id: &str| {
+            v["indicators"].as_array().unwrap().iter()
+                .find(|i| i["id"] == id).unwrap().clone()
+        };
+        assert_eq!(by_id("total_cases_12m")["value"], 5.0);
+        assert_eq!(by_id("local_30d")["value"], 2.0);
+        assert_eq!(by_id("local_7d")["value"], 2.0);
+        assert_eq!(by_id("local_7d_momentum_pct")["judgement"], "cannot_judge");
+        assert_eq!(by_id("attention_distribution")["distribution"]["watch"], 1);
+        assert_eq!(by_id("cwa_heat_alert_count")["judgement"], "cannot_judge");
+        assert_eq!(by_id("ncdr_heat_alert_count")["judgement"], "cannot_judge");
+
+        let failed = DengueData {
+            status: "upstream_error".into(),
+            error: Some("http_500".into()),
+            fetched_at: Some(1_000),
+            rows: Vec::new(),
+        };
+        let v2 = build_indicators(&failed, &heat, &ncdr, today, 1_060);
+        assert_eq!(v2["judgement"], "cannot_judge");
+        assert!(v2["indicators"].as_array().unwrap().iter()
+            .find(|i| i["id"] == "total_cases_12m").unwrap()["value"].is_null());
     }
 
     #[test]

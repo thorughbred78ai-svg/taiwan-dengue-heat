@@ -31,6 +31,10 @@ a{color:var(--accent)}h2{font-size:17px;margin:22px 0 4px}
 .guide .card h3{margin:0 0 8px;font-size:15px}
 .guide .card p{margin:0;color:var(--muted);font-size:14px;line-height:1.7}
 .legend td:first-child{width:140px}
+#ts-series{max-width:100%;min-width:min(420px,100%)}
+.indicator-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin:14px 0}
+.indicator-grid .card .v{font-size:22px;overflow-wrap:anywhere}
+.indicator-grid .sub{margin-top:6px}
 </style>
 </head>
 <body>
@@ -73,6 +77,18 @@ a{color:var(--accent)}h2{font-size:17px;margin:22px 0 4px}
 <svg id="trend" width="100%" height="160" viewBox="0 0 720 160"></svg>
 <div class="sub" id="trend-legend"></div>
 </div>
+
+<h2 id="h-timeseries">時間序列歷線（依發病日）</h2>
+<div class="card">
+<div class="bar"><select id="ts-series"></select><a id="ts-csv" href="/api/timeseries.csv"><button class="ghost" id="btn-ts-csv">匯出歷線 CSV</button></a></div>
+<svg id="ts-chart" width="100%" height="190" viewBox="0 0 720 190" role="img"></svg>
+<div class="sub" id="ts-stats"></div>
+<div class="sub" id="ts-note"></div>
+</div>
+
+<h2 id="h-indicators">指標儀表板（本機彙總，非官方警戒）</h2>
+<div class="indicator-grid" id="indicator-grid"></div>
+<div class="sub" id="indicator-note"></div>
 
 <h2 id="h-townships">鄉鎮聚合（本土病例前20）</h2>
 <table><thead><tr>
@@ -833,6 +849,9 @@ map:"縣市地圖（標記為縣市約略中心，非病例位置）",counties:"
 county:"縣市",ctotal:"近12月總計",local:"本土",imported:"境外移入",clocal30:"近30日本土",clocal90:"近90日本土",
 attention:"關注等級（本機啟發式）",latest:"最新發病日",
 trend:"趨勢（依發病日，近12個月）",allTaiwan:"全國",
+timeseries:"時間序列歷線（依發病日）",tsCsv:"匯出歷線 CSV",indicators:"指標儀表板（本機彙總，非官方警戒）",
+tsPoints:"點",tsSum:"總和",tsMean:"平均",tsMax:"最高",tsLast:"最新",tsTrend:"趨勢",
+trendNames:{rising:"上升",falling:"下降",flat:"持平",cannot_judge:"無法判讀"},
 townships:"鄉鎮聚合（本土病例前20）",town:"鄉鎮市區",ttotal:"總計",
 serotypeTitle:"血清型與境外移入來源",serotype:"血清型分布",countries:"境外移入感染國家",unspecified:"未註明",
 heatLevels:"高溫燈號分級（氣象署）",level:"燈號",criteria:"標準",advice:"注意事項",
@@ -853,6 +872,9 @@ map:"County map (markers are approximate county centres, not case locations)",co
 county:"County",ctotal:"Total (12 mo)",local:"Local",imported:"Imported",clocal30:"Local 30d",clocal90:"Local 90d",
 attention:"Attention (local heuristic)",latest:"Latest onset",
 trend:"Trend by onset date (last 12 months)",allTaiwan:"All Taiwan",
+timeseries:"Time series by onset date",tsCsv:"Export series CSV",indicators:"Indicator dashboard (local aggregates, not official alerts)",
+tsPoints:"points",tsSum:"sum",tsMean:"mean",tsMax:"max",tsLast:"latest",tsTrend:"trend",
+trendNames:{rising:"rising",falling:"falling",flat:"flat",cannot_judge:"cannot judge"},
 townships:"Township aggregation (top 20 by local cases)",town:"Township",ttotal:"Total",
 serotypeTitle:"Serotypes and imported-case sources",serotype:"Serotype distribution",countries:"Imported-case source countries",unspecified:"Unspecified",
 heatLevels:"Heat warning levels (CWA)",level:"Level",criteria:"Criteria",advice:"Advice",
@@ -870,6 +892,7 @@ ruleStates:{triggered:"Threshold reached",not_triggered:"Below threshold",unknow
 };
 let lang=localStorage.getItem("dengue-heat-lang")||"zh";
 let lastData=null,lastTrend=null,lastGuidance=null,lastHeat=null,lastNcdr=null;
+let lastTsCatalog=null,lastSeries=null,lastIndicators=null,lastSubs=null;
 function t(){return I18N[lang]}
 function esc(s){return String(s??"").replace(/[&<>\"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
 function countyName(c){return lang==="en"?(c.county_en||c.county):c.county}
@@ -895,6 +918,7 @@ function applyLang(){
  set("th-county",d.county);set("th-total",d.ctotal);set("th-local",d.local);set("th-imported",d.imported);
  set("th-local30",d.clocal30);set("th-local90",d.clocal90);set("th-attention",d.attention);set("th-latest",d.latest);
  set("h-trend",d.trend);set("trend-legend",d.trendLegend);
+ set("h-timeseries",d.timeseries);set("btn-ts-csv",d.tsCsv);set("h-indicators",d.indicators);
  set("h-townships",d.townships);set("th-tcounty",d.county);set("th-town",d.town);
  set("th-ttotal",d.ttotal);set("th-tlocal",d.local);set("th-timported",d.imported);
  set("h-serotype",d.serotypeTitle);set("k-serotype",d.serotype);set("k-countries",d.countries);
@@ -945,7 +969,7 @@ function render(){
  document.getElementById("disclaimer").textContent=(lang==="zh"?j.disclaimer_zh:j.disclaimer_en)+" ";
  const a=document.createElement("a");a.href=j.official_site;a.textContent="cdc.gov.tw";a.target="_blank";a.rel="noopener";
  document.getElementById("disclaimer").appendChild(a);
- renderHeat();renderGuidance();renderTrend();
+ renderHeat();renderGuidance();renderTrend();renderTimeseries();renderIndicators();renderSubs();
 }
 function renderHeat(){
  const d=t();
@@ -998,9 +1022,71 @@ async function loadTrend(){
  lastTrend=await (await fetch("/api/trend"+(county?"?county="+encodeURIComponent(county):""))).json();
  renderTrend();
 }
-async function loadSubs(){
- const d=t();
- const j=await (await fetch("/api/subscriptions")).json();
+function renderTimeseries(){
+ const d=t(),sel=document.getElementById("ts-series");
+ if(lastTsCatalog){
+  const prev=sel.value||"national_weekly_local";
+  sel.innerHTML=lastTsCatalog.series.map(s=>
+   `<option value="${esc(s.id)}">${esc(lang==="zh"?s.name_zh:s.name_en)} (${s.points} ${esc(d.tsPoints)})</option>`).join("");
+  if([...sel.options].some(o=>o.value===prev))sel.value=prev;
+ }
+ const svg=document.getElementById("ts-chart");
+ if(!lastSeries){svg.innerHTML="";return}
+ document.getElementById("ts-csv").href="/api/timeseries.csv?series="+encodeURIComponent(lastSeries.series);
+ document.getElementById("ts-note").textContent=lang==="zh"?lastSeries.note_zh:lastSeries.note_en;
+ const pts=lastSeries.points||[],stats=lastSeries.stats||{};
+ if(!pts.length||lastSeries.judgement!=="known"){
+  svg.innerHTML=`<text x="360" y="95" fill="#94a3b8" font-size="15" text-anchor="middle">${esc(d.unknown)}</text>`;
+  document.getElementById("ts-stats").textContent=d.unknown;
+  return;
+ }
+ const max=Math.max(1,...pts.map(p=>p.value)),min=Math.min(0,...pts.map(p=>p.value));
+ const x=i=>42+(pts.length===1?318:i*(636/(pts.length-1)));
+ const y=v=>158-((v-min)/(max-min||1))*128;
+ const line=pts.map((p,i)=>`${x(i).toFixed(1)},${y(p.value).toFixed(1)}`).join(" ");
+ const area=`42,158 ${line} 678,158`;
+ svg.innerHTML=`<polygon points="${area}" fill="#fb923c" opacity="0.18"/>`+
+  `<polyline points="${line}" fill="none" stroke="#fb923c" stroke-width="2.5"/>`+
+  `<line x1="42" y1="158" x2="678" y2="158" stroke="#475569"/>`+
+  `<text x="38" y="34" fill="#94a3b8" font-size="11" text-anchor="end">${max}</text>`+
+  `<text x="38" y="162" fill="#94a3b8" font-size="11" text-anchor="end">${min}</text>`+
+  `<text x="42" y="180" fill="#94a3b8" font-size="11">${esc(pts[0].date)}</text>`+
+  `<text x="678" y="180" fill="#94a3b8" font-size="11" text-anchor="end">${esc(pts[pts.length-1].date)}</text>`;
+ document.getElementById("ts-stats").textContent=
+  `${lang==="zh"?lastSeries.name_zh:lastSeries.name_en} · ${stats.points} ${d.tsPoints} · ${d.tsSum} ${stats.sum} · ${d.tsMean} ${stats.mean} · ${d.tsMax} ${stats.max} · ${d.tsLast} ${stats.last} · ${d.tsTrend} ${d.trendNames[stats.trend]||stats.trend}`;
+}
+async function loadSeries(){
+ const sel=document.getElementById("ts-series");
+ const id=sel.value||"national_weekly_local";
+ lastSeries=await (await fetch("/api/timeseries?series="+encodeURIComponent(id))).json();
+ renderTimeseries();
+}
+async function loadTimeseries(){
+ lastTsCatalog=await (await fetch("/api/timeseries")).json();
+ renderTimeseries();
+ await loadSeries();
+}
+function renderIndicators(){
+ const d=t(),grid=document.getElementById("indicator-grid");
+ if(!lastIndicators){grid.innerHTML="";return}
+ document.getElementById("indicator-note").textContent=lang==="zh"?lastIndicators.note_zh:lastIndicators.note_en;
+ grid.innerHTML=lastIndicators.indicators.map(i=>{
+  const value=i.value==null?d.unknown:`${Number(i.value).toLocaleString()} ${esc(i.unit)}`;
+  let detail=lang==="zh"?i.detail_zh:i.detail_en;
+  if(i.distribution){
+   detail+=" · "+Object.entries(i.distribution).map(([k,v])=>`${d.attentionNames[k]||k}: ${v}`).join(" · ");
+  }
+  return `<div class="card"><div class="k">${esc(lang==="zh"?i.name_zh:i.name_en)}</div>`+
+   `<div class="v">${esc(value)}</div><div class="sub">${esc(detail)}</div></div>`;
+ }).join("");
+}
+async function loadIndicators(){
+ lastIndicators=await (await fetch("/api/indicators")).json();
+ renderIndicators();
+}
+function renderSubs(){
+ if(!lastSubs)return;
+ const d=t(),j=lastSubs;
  document.getElementById("sub-note").textContent=lang==="zh"?j.note_zh:j.note_en;
  document.getElementById("sub-rows").innerHTML=j.rules.map(r=>
   `<tr><td>${esc(lang==="en"?r.county_en:r.county)}</td><td>${r.threshold}</td>`+
@@ -1011,10 +1097,14 @@ async function loadSubs(){
   loadSubs();
  });
 }
+async function loadSubs(){
+ lastSubs=await (await fetch("/api/subscriptions")).json();
+ renderSubs();
+}
 async function load(refresh){
  lastGuidance=await (await fetch("/api/guidance")).json();
  lastData=await (await fetch(refresh?"/api/refresh":"/api/dengue",{method:refresh?"POST":"GET"})).json();
- render();loadTrend();loadSubs();
+ render();loadTrend();loadTimeseries();loadIndicators();loadSubs();
  lastHeat=await (await fetch("/api/heat")).json();
  lastNcdr=await (await fetch("/api/ncdr")).json();
  renderHeat();
@@ -1022,6 +1112,7 @@ async function load(refresh){
 document.getElementById("btn-refresh").onclick=()=>load(true);
 document.getElementById("btn-lang").onclick=()=>{lang=lang==="zh"?"en":"zh";localStorage.setItem("dengue-heat-lang",lang);applyLang();load(false)};
 document.getElementById("trend-county").onchange=loadTrend;
+document.getElementById("ts-series").onchange=loadSeries;
 document.getElementById("btn-sub-add").onclick=async()=>{
  const county=document.getElementById("sub-county").value;
  const threshold=+document.getElementById("sub-threshold").value;

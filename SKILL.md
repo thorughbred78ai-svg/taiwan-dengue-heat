@@ -1,6 +1,6 @@
 ---
 name: taiwan-dengue-heat
-description: Check Taiwan dengue fever confirmed cases by county/township with trends, CWA heat warnings and NCDR heat alerts, plus prevention guidance and CSV export. Use when asked about dengue in Taiwan, local/imported cases, heat warnings or heat injury risk.
+description: Check Taiwan dengue fever confirmed cases by county/township with trends, time series, indicator dashboard, CWA heat warnings and NCDR heat alerts, plus prevention guidance and CSV export. Use when asked about dengue in Taiwan, local/imported cases, heat warnings or heat injury risk.
 ---
 
 # Taiwan Dengue & Heat Warning / 台灣登革熱與熱傷害預警
@@ -17,6 +17,9 @@ cargo run --release        # http://127.0.0.1:8935
 - `GET /api/dengue` cached (10 min) county summary + townships + serotypes
 - `POST /api/refresh` force a fresh CDC fetch
 - `GET /api/trend`, `GET /api/trend?county=<county>` monthly/weekly trends
+- `GET /api/timeseries` catalog of 75 daily/weekly/monthly series;
+  `?series=<id>` one series with statistics; `/api/timeseries.csv?series=<id>` CSV
+- `GET /api/indicators` local indicator dashboard (not official alerts)
 - `GET /api/heat` CWA heat warning/index (needs `CWA_API_KEY`)
 - `GET /api/ncdr` NCDR feed filtered to heat categories (keyless)
 - `GET /api/guidance` prevention guidance and heat levels

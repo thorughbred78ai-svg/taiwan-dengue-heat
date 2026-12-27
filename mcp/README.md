@@ -7,6 +7,8 @@
 |---|---|
 | `dengue_now` | `GET /api/dengue` |
 | `dengue_trend` | `GET /api/trend` |
+| `dengue_timeseries` | `GET /api/timeseries?series=<id>` |
+| `dengue_indicators` | `GET /api/indicators` |
 | `heat_now` | `GET /api/heat` |
 | `ncdr_heat_alerts` | `GET /api/ncdr` |
 | `prevention_guidance` | `GET /api/guidance` |
