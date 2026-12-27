@@ -1148,12 +1148,18 @@ async fn main() {
         .with_state(state.clone());
 
     // systemd socket activation (fd 3) or direct bind 127.0.0.1:8935
+    #[cfg(unix)]
     let listener = if std::env::var("LISTEN_FDS").map(|v| v != "0").unwrap_or(false) {
         use std::os::unix::io::FromRawFd;
         let std_listener = unsafe { std::net::TcpListener::from_raw_fd(3) };
         if let Err(e) = std_listener.set_nonblocking(true) { eprintln!("error: socket-activation listener: {e}"); std::process::exit(1); }
         match tokio::net::TcpListener::from_std(std_listener) { Ok(v) => v, Err(e) => { eprintln!("error: socket-activation listener: {e}"); std::process::exit(1); } }
     } else {
+        let port: u16 = std::env::var("PORT").ok().and_then(|s| s.parse().ok()).unwrap_or(8935);
+        match tokio::net::TcpListener::bind(std::env::var("BIND_ADDR").unwrap_or_else(|_| format!("127.0.0.1:{port}"))).await { Ok(v) => v, Err(e) => { eprintln!("error: cannot bind: {e} (address already in use or invalid; set PORT or BIND_ADDR to a free address)"); std::process::exit(1); } }
+    };
+    #[cfg(not(unix))]
+    let listener = {
         let port: u16 = std::env::var("PORT").ok().and_then(|s| s.parse().ok()).unwrap_or(8935);
         match tokio::net::TcpListener::bind(std::env::var("BIND_ADDR").unwrap_or_else(|_| format!("127.0.0.1:{port}"))).await { Ok(v) => v, Err(e) => { eprintln!("error: cannot bind: {e} (address already in use or invalid; set PORT or BIND_ADDR to a free address)"); std::process::exit(1); } }
     };
