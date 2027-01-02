@@ -3,7 +3,7 @@ name = "taiwan-dengue-heat"
 version = "1.2.0"
 edition = "2021"
 description = "台灣登革熱與熱傷害預警 GIS / Taiwan dengue fever and heat injury early-warning GIS: CDC confirmed-case county trends, CWA heat warnings (user-supplied key), NCDR alerts, prevention guidance and CSV export"
-license = "MIT"
+license = "MIT OR Apache-2.0"
 
 [features]
 default = ["mimalloc"]

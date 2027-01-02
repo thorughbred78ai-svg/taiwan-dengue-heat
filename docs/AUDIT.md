@@ -1,6 +1,6 @@
 # Dependency Audit / 相依套件稽核
 
-Creator: HHHuang. License: MIT.
+Creator: HHHuang. License: MIT OR Apache-2.0.
 
 ## How to audit / 如何稽核
 ```bash
